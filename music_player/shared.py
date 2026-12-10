@@ -3,9 +3,12 @@ import json
 import time
 import shutil
 
-RUNTIME     = "runtime"
+BASE_DIR    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUNTIME     = os.path.join(BASE_DIR, "runtime")
 CMD_FILE    = os.path.join(RUNTIME, "cmd.txt")
 STATUS_FILE = os.path.join(RUNTIME, "status.json")
+
+_cmd_buffer = []
 
 
 def ensure_runtime():
@@ -51,41 +54,52 @@ def read_status():
 #  COMMANDS (controller writes, music_player reads)
 # ----------------------------------------------------------------------
 def write_command(cmd):
-    tmp = CMD_FILE + ".tmp"
-    try:
-        with open(tmp, "w") as f:
-            f.write(cmd)
-    except OSError:
-        return
-
+    ensure_runtime()
     for _ in range(5):
         try:
-            os.replace(tmp, CMD_FILE)
+            with open(CMD_FILE, "a", encoding="utf-8") as f:
+                f.write(cmd + "\n")
             return
         except PermissionError:
             time.sleep(0.01)
+        except OSError:
+            return
 
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
+
+def take_commands():
+    """Atomically drain queued commands from the command file."""
+    tmp = CMD_FILE + ".read"
+    for _ in range(3):
+        try:
+            os.replace(CMD_FILE, tmp)
+        except FileNotFoundError:
+            return []
+        except PermissionError:
+            time.sleep(0.005)
+            continue
+        except OSError:
+            return []
+
+        try:
+            with open(tmp, encoding="utf-8") as f:
+                cmds = [line.strip() for line in f if line.strip()]
+        except OSError:
+            cmds = []
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return cmds
+    return []
 
 
 def take_command():
-    """Read and delete the command file. Returns the string or None."""
-    for _ in range(3):
-        try:
-            with open(CMD_FILE) as f:
-                cmd = f.read().strip()
-            try:
-                os.remove(CMD_FILE)
-            except PermissionError:
-                pass
-            return cmd or None
-        except (FileNotFoundError, PermissionError):
-            time.sleep(0.005)
-        except OSError:
-            break
+    """Read and return the next queued command, or None."""
+    if not _cmd_buffer:
+        _cmd_buffer.extend(take_commands())
+    if _cmd_buffer:
+        return _cmd_buffer.pop(0)
     return None
 
 
@@ -102,6 +116,7 @@ def fmt(seconds):
 
 
 def status_bar(left, right):
-    width = shutil.get_terminal_size().columns
-    gap = max(1, width - len(left) - len(right))
-    return left + " " * gap + right
+    width = shutil.get_terminal_size(fallback=(80, 24)).columns
+    gap = max(1, width - len(left) - len(right) - 1)
+    line = left + " " * gap + right
+    return line[: max(1, width - 1)].ljust(max(1, width - 1))

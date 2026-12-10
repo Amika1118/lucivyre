@@ -1,6 +1,7 @@
 import sys
 import os
 import time
+import shutil
 import threading
 import msvcrt
 
@@ -12,9 +13,10 @@ from music_player import shared as shared
 #  DISPLAY
 # ----------------------------------------------------------------------
 def draw(status):
+    width = shutil.get_terminal_size(fallback=(80, 24)).columns
     if not status:
-        line = "Waiting for music_player..."
-        sys.stdout.write("\r" + line.ljust(80))
+        line = "Waiting for music_player...".ljust(max(1, width - 1))
+        sys.stdout.write("\r" + line[: max(1, width - 1)])
         sys.stdout.flush()
         return
 
@@ -68,6 +70,9 @@ def main():
             k = get_key()
             if k:
                 shared.write_command(k)
+                if k == "q":
+                    time.sleep(0.1)
+                    break
             time.sleep(0.05)
     except KeyboardInterrupt:
         pass

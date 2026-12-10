@@ -25,25 +25,30 @@ def initialize_db():
                                 date_added Text NOT NULL )''')
 
 def store_data_in_db():
-    rw.read_songs(full_data, songs)
-    for song_id,data in songs.items():
-        id = song_id
-        song_name = data[0]
-        artist = data[1]
-        song_length = float(data[2])
-        song_credits = float(data[3])
-        audio_types = data[4]
-        file_path = data[5]
-        times_played = data[6]
-        date_added = data[7]
-        new_list.append((id,song_name,artist,song_length,song_credits,audio_types,file_path,times_played,date_added))
+    local_songs = {}
+    rows = []
+    rw.read_songs(full_data, local_songs)
+    for song_id, data in local_songs.items():
+        rows.append((
+            song_id,
+            data[0],
+            data[1],
+            float(data[2]),
+            float(data[3]),
+            data[4],
+            data[5],
+            int(data[6]),
+            data[7],
+        ))
 
     with sqlite3.connect(DB_PATH) as conn:
-        conn.executemany("""INSERT OR REPLACE INTO songs 
-                        (id, song_name,artist,song_length,song_credits,audio_types,file_path,times_played,date_added)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,new_list
+        conn.executemany(
+            """INSERT OR REPLACE INTO songs
+               (id, song_name, artist, song_length, song_credits, audio_types, file_path, times_played, date_added)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            rows,
         )
+
 
 def read_data_from_db(new_dict):
     new_dict.clear()
@@ -51,49 +56,50 @@ def read_data_from_db(new_dict):
         for row in conn.execute("SELECT * FROM songs"):
             new_dict[row[0]] = row[1:]
 
-def update_db(song_id,new_credit):
 
+def update_db(song_id, new_credit):
     with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("UPDATE songs SET song_credits = ? WHERE id = ?",
-                     (new_credit,song_id)
-                     )
+        conn.execute(
+            "UPDATE songs SET song_credits = ? WHERE id = ?",
+            (new_credit, song_id),
+        )
+
+
+def increment_times_played(song_id):
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE songs SET times_played = times_played + 1 WHERE id = ?",
+            (song_id,),
+        )
 
 
 """Sorting Algorithms"""
-def sort_by_song_title(sort_type,sorted_list):
+def sort_by_song_title(sort_type, sorted_list):
+    sorted_list.clear()
+    order = "ASC" if sort_type.upper() == "ASC" else "DESC"
     with sqlite3.connect(DB_PATH) as conn:
-        if sort_type.upper() == "ASC":
-            for row in conn.execute("SELECT id FROM songs ORDER BY song_name ASC"):
-                sorted_list.append(row[0])
+        for row in conn.execute(f"SELECT id FROM songs ORDER BY song_name {order}"):
+            sorted_list.append(row[0])
 
-        else:
-            for row in conn.execute("SELECT id FROM songs ORDER BY song_name DESC"):
-                sorted_list.append(row[0])
 
 def sort_by_artist(sorted_dict):
-    artists = []
-    songs.clear()
+    sorted_dict.clear()
     with sqlite3.connect(DB_PATH) as conn:
-        for row in conn.execute("SELECT id,artist FROM songs ORDER BY artist ASC"):
-            if row not in artists:
-                sorted_dict.setdefault(row[1], []).append(row[0])
+        for row in conn.execute("SELECT id, artist FROM songs ORDER BY artist ASC"):
+            sorted_dict.setdefault(row[1], []).append(row[0])
 
-def sort_by_added_time(sort_type,sorted_list):
+
+def sort_by_added_time(sort_type, sorted_list):
+    sorted_list.clear()
+    order = "ASC" if sort_type.upper() == "ASC" else "DESC"
     with sqlite3.connect(DB_PATH) as conn:
-        if sort_type == "ASC":
-            for row in conn.execute("SELECT id FROM songs ORDER BY date_added ASC"):
-                sorted_list.append(row[0])
+        for row in conn.execute(f"SELECT id FROM songs ORDER BY date_added {order}"):
+            sorted_list.append(row[0])
 
-        else:
-            for row in conn.execute("SELECT id FROM songs ORDER BY date_added DESC"):
-                sorted_list.append(row[0])
 
-def sort_by_times_played(sort_type,sorted_list):
+def sort_by_times_played(sort_type, sorted_list):
+    sorted_list.clear()
+    order = "ASC" if sort_type.upper() == "LEAST" else "DESC"
     with sqlite3.connect(DB_PATH) as conn:
-        if sort_type.upper() == "LEAST":
-            for row in conn.execute("SELECT id,times_played FROM songs ORDER BY times_played ASC"):
-                sorted_list.append(row[0])
-
-        else:
-            for row in conn.execute("SELECT id FROM songs ORDER BY times_played DESC"):
-                sorted_list.append(row[0])
+        for row in conn.execute(f"SELECT id FROM songs ORDER BY times_played {order}"):
+            sorted_list.append(row[0])

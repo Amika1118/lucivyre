@@ -1,0 +1,3 @@
+* only when we exit the system the full data csv should be updated until then it will not be touched only it gets read but never written until the end.
+* one more csv is needed to just keep the song details like song_id, song, author, and times_played, so it can be updated live.
+* credits will never increase over 10

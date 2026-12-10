@@ -2,7 +2,7 @@ import os
 import mimetypes
 
 from datetime import datetime
-from mutagen import File
+from mutagen import File, MutagenError
 from mutagen.id3 import ID3
 from mutagen.mp3 import HeaderNotFoundError
 from pathlib import Path
@@ -63,7 +63,10 @@ def get_added_date(file_path):
 # new_list is retuned with name, artist and the length of the song
 # old_list has the path of every song
 def check_songs(new_list):
-    global skipped_songs, artist, length, arti, file_type, file_path
+    global skipped_songs, arti
+    new_list.clear()
+    old_list.clear()
+
     while True:
         path = ask_folder()  # existing folder picker
 
@@ -76,11 +79,11 @@ def check_songs(new_list):
             # checking the type to only get the audio
             mime, _ = mimetypes.guess_type(full)
             if mime and mime.startswith("audio/"):
-                old_list.append(full)
                 try:
                     audio = File(full)
-                    if audio is None:
+                    if audio is None or audio.info is None:
                         print(f"Unsupported or unreadable file: {full}")
+                        skipped_songs += 1
                         continue
 
                     # data being assigned to variables to be used in other functions.
@@ -90,14 +93,18 @@ def check_songs(new_list):
                     file_path = full
                     added_date = get_added_date(full)
 
-                except HeaderNotFoundError:
+                except (HeaderNotFoundError, MutagenError, OSError):
                     print(f"Skipping {full}")
-                    skipped_songs = skipped_songs + 1
+                    skipped_songs += 1
+                    continue
 
-                if artist == "Unknown Artist":
-                    arti = arti + 1
+                old_list.append(full)
+                if artist == "Unknown":
+                    arti += 1
 
-                new_list[os.path.splitext(os.path.basename(full))[0]] =  [length] + [artist] + [file_type] + [file_path] + [added_date]
+                title = os.path.splitext(os.path.basename(full))[0]
+                key = title if title not in new_list else os.path.basename(full)
+                new_list[key] = [title, length, artist, file_type, file_path, added_date]
             else:
                 print(f"Skipped (not audio): {name}")
 
@@ -107,6 +114,6 @@ def check_songs(new_list):
         # if there is 0 audio files ask for the folder path again
         if len(old_list) != 0:
             print(f"Found {len(old_list)} song(s).")
-            return old_list
+            return list(old_list)
         else:
             print("No songs found in that folder.\n Please enter a valid folder path")
