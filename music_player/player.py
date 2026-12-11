@@ -1,8 +1,13 @@
+import io
 import os
 import sys
 import time
 import shutil
 import sqlite3
+import subprocess
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+import pygame
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -10,13 +15,10 @@ from music_player import shared
 from file_handeling import handle_data as hd
 from file_handeling import db
 
-# ---- point at your mpv.exe ----
-MPV_EXE = r"C:\Users\USER\Downloads\Compressed\mpv-x86_64-20260923-git-f9850ee727\mpv.exe"
-
-import yt_dlp
-
 
 def search_youtube(query, max_results=5):
+    import yt_dlp
+
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -38,23 +40,6 @@ def search_youtube(query, max_results=5):
     return results
 
 
-player = None
-
-
-def get_player():
-    global player
-    if player is None:
-        from python_mpv_jsonipc import MPV
-        mpv_loc = MPV_EXE if os.path.exists(MPV_EXE) else shutil.which("mpv")
-        if not mpv_loc:
-            raise FileNotFoundError(
-                f"mpv executable not found at {MPV_EXE!r} or on PATH."
-            )
-        player = MPV(mpv_location=mpv_loc, start_mpv=True)
-        player.vo = "null"
-    return player
-
-
 DB_PATH        = hd.full_db_path
 DEFAULT_VOLUME = 0.5
 TICK_MS        = 50
@@ -62,12 +47,16 @@ TICK_MS        = 50
 songs = {}
 
 # ----------------------------------------------------------------------
-#  STATE — much smaller now, mpv owns the playback info
+#  STATE
 # ----------------------------------------------------------------------
 state = {
     "playlist":             [],
     "index":                0,
     "current_song_id":      None,
+    "current_title":        "",
+    "current_artist":       "",
+    "current_duration":     0.0,
+    "audio_buffer":         None,
     "running":              True,
     "queued_next":          [],
     "volume":               DEFAULT_VOLUME,
@@ -77,9 +66,41 @@ state = {
     "session_paused_total": 0.0,
     "session_paused_at":    0.0,
     "paused":               False,
-    "track_started_at":     0.0,
-    "track_became_active":  False,
 }
+
+
+def init_mixer():
+    if not pygame.mixer.get_init():
+        pygame.mixer.init()
+
+
+def _load_track(file_path):
+    """Load audio into pygame.mixer.music, decoding non-native formats like .m4a via ffmpeg if available."""
+    state["audio_buffer"] = None
+    try:
+        pygame.mixer.music.load(file_path)
+        return
+    except pygame.error:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            raise
+        kwargs = {"capture_output": True, "check": True, "timeout": 30}
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(
+            [ffmpeg_bin, "-v", "error", "-i", file_path, "-vn", "-f", "wav", "pipe:1"],
+            **kwargs,
+        )
+        buf = io.BytesIO(proc.stdout)
+        state["audio_buffer"] = buf
+        pygame.mixer.music.load(buf, "wav")
+
+
+def get_song_elapsed():
+    if not pygame.mixer.get_init():
+        return 0.0
+    pos_ms = pygame.mixer.music.get_pos()
+    return (pos_ms / 1000.0) if pos_ms >= 0 else 0.0
 
 
 # ----------------------------------------------------------------------
@@ -107,33 +128,29 @@ def _resume_session_timer():
 
 
 # ----------------------------------------------------------------------
-#  STATUS PUBLISH — read mpv's own properties
+#  STATUS PUBLISH
 # ----------------------------------------------------------------------
 def publish_status():
-    mpv = get_player()
     now = time.time()
 
-    # mpv tells us everything about the current song
-    song_elapsed  = mpv.time_pos or 0.0
-    song_duration = mpv.duration or 0.0
+    song_elapsed  = get_song_elapsed()
+    song_duration = state["current_duration"]
 
-    # session timer is ours — mpv doesn't know about "sessions"
     if state["paused"]:
         session_elapsed = state["session_paused_at"] - state["session_started_at"] - state["session_paused_total"]
     else:
         session_elapsed = now - state["session_started_at"] - state["session_paused_total"]
 
-    meta = mpv.metadata or {}
     shared.write_status({
-        "title":           meta.get("title", ""),
-        "artist":          meta.get("artist", ""),
+        "title":           state["current_title"],
+        "artist":          state["current_artist"],
         "index":           state["index"] + 1,
         "total":           len(state["playlist"]),
         "song_elapsed":    song_elapsed,
         "song_duration":   song_duration,
         "session_elapsed": max(0.0, session_elapsed),
-        "paused":          bool(mpv.pause),
-        "volume":          (mpv.volume or 0) / 100.0,
+        "paused":          state["paused"],
+        "volume":          0.0 if state["muted"] else state["volume"],
         "muted":           state["muted"],
     })
 
@@ -145,7 +162,7 @@ def play_song(index):
     if index < 0 or index >= len(state["playlist"]):
         return False
 
-    mpv = get_player()
+    init_mixer()
     db.read_data_from_db(songs)
     song_id = state["playlist"][index]
     data = songs.get(song_id)
@@ -156,13 +173,15 @@ def play_song(index):
     _resume_session_timer()
     state["index"] = index
     state["current_song_id"] = song_id
-    state["track_started_at"] = time.time()
-    state["track_became_active"] = False
+    state["current_title"] = data[0]
+    state["current_artist"] = data[1]
+    state["current_duration"] = float(data[2])
 
     try:
-        mpv.play(data[5])          # data[5] = file path
-        mpv.pause = False
-        mpv.volume = state["volume"] * 100
+        pygame.mixer.music.stop()
+        _load_track(data[5])          # data[5] = file path
+        pygame.mixer.music.set_volume(0.0 if state["muted"] else state["volume"])
+        pygame.mixer.music.play()
     except Exception as e:
         print(f"can't play {data[0]}: {e}")
         return False
@@ -196,8 +215,7 @@ def choose_next(action):
         return 0 if nxt >= len(state["playlist"]) else nxt
 
     if action == "back":
-        pos = get_player().time_pos or 0.0
-        if pos > 3.0:
+        if get_song_elapsed() > 3.0:
             return state["index"]
         return max(0, state["index"] - 1)
 
@@ -207,7 +225,7 @@ def choose_next(action):
 def deduct(sid, played):
     if not sid:
         return
-    dur = get_player().duration or 0.0
+    dur = state["current_duration"]
     if dur <= 0 or played >= dur:
         return
     frac = max(0.0, min(1.0, played / dur))
@@ -224,7 +242,8 @@ def vol_up():
         state["saved_volume"] = min(1.0, round(state["saved_volume"] + 0.05, 2))
     else:
         state["volume"] = min(1.0, round(state["volume"] + 0.05, 2))
-        get_player().volume = state["volume"] * 100
+        if pygame.mixer.get_init():
+            pygame.mixer.music.set_volume(state["volume"])
 
 
 def vol_down():
@@ -232,7 +251,8 @@ def vol_down():
         state["saved_volume"] = max(0.0, round(state["saved_volume"] - 0.05, 2))
     else:
         state["volume"] = max(0.0, round(state["volume"] - 0.05, 2))
-        get_player().volume = state["volume"] * 100
+        if pygame.mixer.get_init():
+            pygame.mixer.music.set_volume(state["volume"])
 
 
 def mute_toggle():
@@ -243,16 +263,18 @@ def mute_toggle():
         state["saved_volume"] = state["volume"]
         state["volume"] = 0.0
         state["muted"] = True
-    get_player().volume = state["volume"] * 100
+    if pygame.mixer.get_init():
+        pygame.mixer.music.set_volume(0.0 if state["muted"] else state["volume"])
 
 
 def pause_toggle():
-    mpv = get_player()
-    if mpv.pause:
-        mpv.pause = False
+    if not pygame.mixer.get_init():
+        return
+    if state["paused"]:
+        pygame.mixer.music.unpause()
         _resume_session_timer()
     else:
-        mpv.pause = True
+        pygame.mixer.music.pause()
         state["session_paused_at"] = time.time()
         state["paused"] = True
 
@@ -261,18 +283,17 @@ def pause_toggle():
 #  COMMAND HANDLER
 # ----------------------------------------------------------------------
 def handle_command(cmd):
-    mpv = get_player()
     if cmd in ("p", "r"):
         pause_toggle()
 
     elif cmd == "n":
-        played = mpv.time_pos or 0.0
+        played = get_song_elapsed()
         deduct(state["current_song_id"], played)
         if not play_next_valid(choose_next("next")):
             state["running"] = False
 
     elif cmd == "b":
-        played = mpv.time_pos or 0.0
+        played = get_song_elapsed()
         target = choose_next("back")
         if target != state["index"]:
             deduct(state["current_song_id"], played)
@@ -294,11 +315,15 @@ def run(what_for, playlist):
         return
 
     shared.ensure_runtime()
-    mpv = get_player()
+    init_mixer()
 
     state["playlist"] = list(playlist)
     state["index"] = 0
     state["current_song_id"] = None
+    state["current_title"] = ""
+    state["current_artist"] = ""
+    state["current_duration"] = 0.0
+    state["audio_buffer"] = None
     state["queued_next"] = []
     state["running"] = True
     state["paused"] = False
@@ -306,47 +331,52 @@ def run(what_for, playlist):
     state["session_paused_total"] = 0.0
     state["session_paused_at"] = 0.0
 
-    mpv.volume = state["volume"] * 100
+    pygame.mixer.music.set_volume(0.0 if state["muted"] else state["volume"])
 
     print("Player running. Keep this window open.")
-    print("Open a second terminal and run: python controller.py")
+    print("Open a second terminal and run: python music_player/controller.py")
     print()
 
-    if not play_next_valid(0):
-        print("Can't start playlist.")
-        return
+    try:
+        if not play_next_valid(0):
+            print("Can't start playlist.")
+            return
 
-    while state["running"]:
-        for cmd in shared.take_commands():
-            handle_command(cmd)
+        while state["running"]:
+            for cmd in shared.take_commands():
+                handle_command(cmd)
+                if not state["running"]:
+                    break
+
             if not state["running"]:
                 break
 
-        if not state["running"]:
-            break
+            # natural end — get_busy() becomes False when track finishes
+            if (not state["paused"]
+                    and state["current_song_id"]
+                    and not pygame.mixer.music.get_busy()):
+                if not play_next_valid(choose_next("next")):
+                    state["running"] = False
+                    break
 
-        idle = bool(mpv.idle_active)
-        if not idle:
-            state["track_became_active"] = True
-
-        # natural end — mpv sets idle_active True after track finishes
-        if (not state["paused"]
-                and state["current_song_id"]
-                and idle
-                and (state["track_became_active"] or (time.time() - state["track_started_at"]) > 1.5)):
-            if not play_next_valid(choose_next("next")):
-                state["running"] = False
-                break
-
-        publish_status()
-        time.sleep(TICK_MS / 1000)
-
-    mpv.stop()
-    try:
-        os.remove(shared.STATUS_FILE)
-    except FileNotFoundError:
+            publish_status()
+            time.sleep(TICK_MS / 1000)
+    except KeyboardInterrupt:
         pass
-    print("Player stopped.")
+    finally:
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                pygame.mixer.music.unload()
+                pygame.mixer.quit()
+        except Exception:
+            pass
+        state["audio_buffer"] = None
+        try:
+            os.remove(shared.STATUS_FILE)
+        except FileNotFoundError:
+            pass
+        print("Player stopped.")
 
 
 if __name__ == "__main__":
